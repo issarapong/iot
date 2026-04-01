@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MQTT Dashboard</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: 'Segoe UI', sans-serif;
+      background: #0f172a;
+      color: #e2e8f0;
+      min-height: 100vh;
+    }
+
+    header {
+      background: #1e293b;
+      padding: 1rem 2rem;
+      display: flex;
+      align-items: center;
+      gap: 1rem;
+      border-bottom: 1px solid #334155;
+    }
+
+    header h1 { font-size: 1.2rem; font-weight: 600; }
+
+    .badge {
+      font-size: 0.75rem;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-weight: 600;
+    }
+    .badge.connected { background: #16a34a; color: #fff; }
+    .badge.disconnected { background: #dc2626; color: #fff; }
+
+    .container { padding: 1.5rem 2rem; }
+
+    .stats {
+      display: flex;
+      gap: 1rem;
+      margin-bottom: 1.5rem;
+      flex-wrap: wrap;
+    }
+
+    .stat-card {
+      background: #1e293b;
+      border: 1px solid #334155;
+      border-radius: 8px;
+      padding: 0.75rem 1.25rem;
+    }
+
+    .stat-card .label { font-size: 0.75rem; color: #94a3b8; }
+    .stat-card .value { font-size: 1.5rem; font-weight: 700; color: #38bdf8; }
+
+    .topic-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+      gap: 1rem;
+    }
+
+    .topic-card {
+      background: #1e293b;
+      border: 1px solid #334155;
+      border-radius: 10px;
+      overflow: hidden;
+    }
+
+    .topic-header {
+      background: #0f172a;
+      padding: 0.6rem 1rem;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      border-bottom: 1px solid #334155;
+    }
+
+    .topic-name {
+      font-size: 0.85rem;
+      font-weight: 600;
+      color: #38bdf8;
+      font-family: monospace;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .topic-count {
+      font-size: 0.7rem;
+      color: #64748b;
+      white-space: nowrap;
+      margin-left: 0.5rem;
+    }
+
+    .latest-value {
+      padding: 0.75rem 1rem;
+      font-size: 1.4rem;
+      font-weight: 700;
+      color: #f1f5f9;
+      word-break: break-all;
+    }
+
+    .history {
+      border-top: 1px solid #1e293b;
+      max-height: 200px;
+      overflow-y: auto;
+    }
+
+    .history-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 0.35rem 1rem;
+      border-bottom: 1px solid #0f172a;
+      font-size: 0.8rem;
+      animation: fadeIn 0.3s ease;
+    }
+
+    .history-row:hover { background: #263348; }
+
+    .history-val { color: #cbd5e1; word-break: break-all; }
+    .history-ts { color: #475569; font-size: 0.7rem; white-space: nowrap; margin-left: 0.5rem; }
+
+    @keyframes fadeIn {
+      from { opacity: 0; transform: translateY(-4px); }
+      to   { opacity: 1; transform: translateY(0); }
+    }
+
+    .empty {
+      text-align: center;
+      color: #475569;
+      padding: 4rem;
+      font-size: 0.9rem;
+    }
+
+    ::-webkit-scrollbar { width: 5px; }
+    ::-webkit-scrollbar-track { background: #0f172a; }
+    ::-webkit-scrollbar-thumb { background: #334155; border-radius: 4px; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>MQTT Dashboard</h1>
+    <span id="status" class="badge disconnected">Disconnected</span>
+  </header>
+
+  <div class="container">
+    <div class="stats">
+      <div class="stat-card">
+        <div class="label">Topics</div>
+        <div class="value" id="topicCount">0</div>
+      </div>
+      <div class="stat-card">
+        <div class="label">Messages received</div>
+        <div class="value" id="msgCount">0</div>
+      </div>
+    </div>
+
+    <div class="topic-grid" id="grid">
+      <div class="empty" id="empty">Waiting for MQTT messages...</div>
+    </div>
+  </div>
+
+  <script>
+    const state = {};
+    let totalMsg = 0;
+
+    function formatValue(v) {
+      if (typeof v === 'object' && v !== null) return JSON.stringify(v, null, 2);
+      return String(v);
+    }
+
+    function formatTs(iso) {
+      const d = new Date(iso);
+      return d.toLocaleTimeString();
+    }
+
+    function renderCard(topic) {
+      const data = state[topic];
+      const latest = data[0];
+      const card = document.getElementById('card-' + CSS.escape(topic)) || createCard(topic);
+
+      card.querySelector('.latest-value').textContent = formatValue(latest.value);
+      card.querySelector('.topic-count').textContent = `${data.length} msgs`;
+
+      const history = card.querySelector('.history');
+      history.innerHTML = data.map(e => `
+        <div class="history-row">
+          <span class="history-val">${formatValue(e.value)}</span>
+          <span class="history-ts">${formatTs(e.ts)}</span>
+        </div>`).join('');
+    }
+
+    function createCard(topic) {
+      document.getElementById('empty')?.remove();
+
+      const card = document.createElement('div');
+      card.className = 'topic-card';
+      card.id = 'card-' + topic;
+      card.innerHTML = `
+        <div class="topic-header">
+          <span class="topic-name" title="${topic}">${topic}</span>
+          <span class="topic-count">0 msgs</span>
+        </div>
+        <div class="latest-value">—</div>
+        <div class="history"></div>`;
+      document.getElementById('grid').appendChild(card);
+      return card;
+    }
+
+    function updateStats() {
+      document.getElementById('topicCount').textContent = Object.keys(state).length;
+      document.getElementById('msgCount').textContent = totalMsg;
+    }
+
+    // Load existing messages on startup
+    fetch('/api/messages')
+      .then(r => r.json())
+      .then(data => {
+        Object.entries(data).forEach(([topic, entries]) => {
+          state[topic] = entries;
+          totalMsg += entries.length;
+          renderCard(topic);
+        });
+        updateStats();
+      });
+
+    // Real-time updates via SSE
+    const evtSource = new EventSource('/events');
+
+    evtSource.onopen = () => {
+      document.getElementById('status').textContent = 'Connected';
+      document.getElementById('status').className = 'badge connected';
+    };
+
+    evtSource.onerror = () => {
+      document.getElementById('status').textContent = 'Disconnected';
+      document.getElementById('status').className = 'badge disconnected';
+    };
+
+    evtSource.onmessage = (e) => {
+      const msg = JSON.parse(e.data);
+      if (!state[msg.topic]) state[msg.topic] = [];
+      state[msg.topic].unshift(msg);
+      if (state[msg.topic].length > 50) state[msg.topic].pop();
+      totalMsg++;
+      renderCard(msg.topic);
+      updateStats();
+    };
+  </script>
+</body>
+</html>
